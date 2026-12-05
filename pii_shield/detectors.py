@@ -363,6 +363,27 @@ ADDRESS_RE = re.compile(_LEAD + _STREET + r",?\s*" + _HOUSE + _EXTRA)
 ADDRESS_SHORT_RE = re.compile(r"\b" + _INDEX + r",\s*(?:" + _GEO + r",?\s*){1,3}" + _STREET)
 
 
+# Узкий случай переноса внутри названия улицы: индекс, населённый пункт,
+# явный тип улицы, две части названия и номер дома. Не склеиваем произвольные
+# строки, пустые строки или табличные поля.
+_WRAP_WORD = r"[А-ЯЁ0-9][А-Яа-яёЁ0-9-]{0,39}"
+_WRAP_NAME = _WRAP_WORD + r"(?: +[А-Яа-яёЁ0-9][А-Яа-яёЁ0-9-]{0,39}){0,5}"
+# Дополнительные компоненты нового шаблона требуют явной запятой и
+# границы значения. Одиночное «к» без точки может быть предлогом, а
+# не обозначением корпуса (например, «к 8 часам»).
+_WRAP_UNIT = (r"(?:к\. *|(?:" + "|".join(u for u in _UNITS.split("|") if u != "к")
+              + r")(?:\. *| +))")
+_WRAP_END = r"(?= *(?:[,;\r\n\t)\]]|[.!?](?!\d)|\Z))"
+_WRAP_EXTRA = (r"(?: *, *" + _WRAP_UNIT + r"(?:[0-9]{1,5}[А-Яа-яЁё]?|[А-Яа-яЁё])"
+               + _WRAP_END + r"){0,8}")
+ADDRESS_WRAP_RE = re.compile(
+    r"(?<!\w)" + _INDEX + r", *" + _GEO.replace(r"\s*", r" *") + r", *" + _MARK
+    + r"(?:\. *| +)" + _WRAP_NAME + r" *\r?\n *" + _WRAP_NAME
+    + r", *" + _HOUSE.replace(r"\s*", r" *") + _WRAP_END
+    + _WRAP_EXTRA
+)
+
+
 @detector("address")
 def d_address(text: str) -> Iterator[Span]:
     seen: list[tuple[int, int]] = []
@@ -371,7 +392,17 @@ def d_address(text: str) -> Iterator[Span]:
         yield Span(m.start(), m.end(), "ADDRESS", m.group(0), 84)
     for m in ADDRESS_SHORT_RE.finditer(text):
         if not any(s <= m.start() < e for s, e in seen):
+            seen.append((m.start(), m.end()))
             yield Span(m.start(), m.end(), "ADDRESS", m.group(0), 82)
+    # Сохраняем прежние кандидаты: при конфликте с более приоритетным
+    # детектором их по-прежнему может выбрать общий алгоритм пересечений.
+    for m in ADDRESS_WRAP_RE.finditer(text):
+        a, b = m.span()
+        if (a, b) in seen:
+            continue
+        if any(a < e and s < b and not (a <= s and e <= b) for s, e in seen):
+            continue
+        yield Span(a, b, "ADDRESS", m.group(0), 84)
 
 
 _FORMS = "|".join(sorted(set(LEGAL_FORMS), key=len, reverse=True))

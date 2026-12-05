@@ -176,7 +176,8 @@ def find_spans(text: str, cfg: MaskConfig | None = None) -> list[det.Span]:
     код ОКТМО перекрывал начало следующего адреса, и адрес терялся целиком.
     """
     cfg = cfg or MaskConfig()
-    resolved = det.resolve_overlaps(_collect_spans(text, cfg))
+    candidates = _collect_spans(text, cfg)
+    resolved = det.resolve_overlaps(candidates)
     if not resolved:
         return resolved
 
@@ -187,6 +188,28 @@ def find_spans(text: str, cfg: MaskConfig | None = None) -> list[det.Span]:
                  if not any(s.start < r.end and r.start < s.end for r in resolved)]
     if leftovers:
         resolved = det.resolve_overlaps(resolved + leftovers)
+
+    # Частичный CARD может вытеснить полный ACCOUNT с пробелами.
+    # Выбираем полный счёт только после второго прохода, чтобы не потерять
+    # соседние находки, восстановленные этим проходом.
+    accounts = sorted((s for s in candidates if s.label == "ACCOUNT"),
+                      key=lambda s: s.start)
+    left = 0
+    for account in accounts:
+        # Не меняем классификацию части более длинной числовой цепочки.
+        if (re.search(r"\d[ -]$", text[max(0, account.start - 2):account.start])
+                or re.match(r"[ -]\d", text[account.end:account.end + 2])):
+            continue
+        # resolved уже отсортирован; курсор не возвращается к прошлым спанам.
+        while left < len(resolved) and resolved[left].end <= account.start:
+            left += 1
+        right = left
+        while right < len(resolved) and resolved[right].start < account.end:
+            right += 1
+        overlaps = resolved[left:right]
+        if overlaps and all(s.label == "CARD" and account.start <= s.start
+                            and s.end <= account.end for s in overlaps):
+            resolved[left:right] = [account]
     return resolved
 
 
